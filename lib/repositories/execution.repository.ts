@@ -16,6 +16,10 @@ export class ExecutionRepository extends Repository {
           select: {
             startDate: true,
             dueDate: true,
+            status: true,
+            progress: true,
+            deliveryStage: true,
+            riskLevel: true,
           },
         },
         sharedCapabilityLinks: {
@@ -29,6 +33,10 @@ export class ExecutionRepository extends Repository {
               select: {
                 startDate: true,
                 dueDate: true,
+                status: true,
+                progress: true,
+                deliveryStage: true,
+                riskLevel: true,
               },
             },
           },
@@ -40,21 +48,15 @@ export class ExecutionRepository extends Repository {
       return null;
     }
 
-    const scheduleDates = [
-      ...milestone.workItems.map(({ startDate, dueDate }) => ({
-        startDate,
-        dueDate,
-      })),
-      ...milestone.sharedCapabilityLinks.map(({ sharedCapability }) => ({
-        startDate: sharedCapability.startDate,
-        dueDate: sharedCapability.dueDate,
-      })),
+    const items = [
+      ...milestone.workItems,
+      ...milestone.sharedCapabilityLinks.map(({ sharedCapability }) => sharedCapability),
     ];
 
-    const startDates = scheduleDates
+    const startDates = items
       .map(({ startDate }) => startDate)
       .filter((date): date is Date => Boolean(date));
-    const dueDates = scheduleDates
+    const dueDates = items
       .map(({ dueDate }) => dueDate)
       .filter((date): date is Date => Boolean(date));
 
@@ -65,9 +67,63 @@ export class ExecutionRepository extends Repository {
       ? new Date(Math.max(...dueDates.map((date) => date.getTime())))
       : null;
 
+    // Aggregate progress, status, deliveryStage, and riskLevel
+    let progress = 0;
+    let status: "NOT_STARTED" | "IN_PROGRESS" | "AT_RISK" | "BLOCKED" | "COMPLETED" | "CANCELLED" = "NOT_STARTED";
+    let deliveryStage: "NOT_STARTED" | "IN_DEVELOPMENT" | "TECHNICAL_VERIFICATION" | "BUSINESS_UAT" | "STAGING" | "CONTROLLED_PILOT" | "PRODUCTION" = "NOT_STARTED";
+    let riskLevel: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" = "LOW";
+
+    if (items.length > 0) {
+      const totalProgress = items.reduce((acc, item) => acc + (item.progress ?? 0), 0);
+      progress = Math.round(totalProgress / items.length);
+
+      const statuses = items.map((i) => i.status);
+      if (statuses.every((s) => s === "COMPLETED")) {
+        status = "COMPLETED";
+      } else if (statuses.some((s) => s === "BLOCKED")) {
+        status = "BLOCKED";
+      } else if (statuses.some((s) => s === "AT_RISK")) {
+        status = "AT_RISK";
+      } else if (statuses.some((s) => s === "IN_PROGRESS") || progress > 0) {
+        status = "IN_PROGRESS";
+      } else {
+        status = "NOT_STARTED";
+      }
+
+      const STAGE_WEIGHT: Record<string, number> = {
+        NOT_STARTED: 1,
+        IN_DEVELOPMENT: 2,
+        TECHNICAL_VERIFICATION: 3,
+        BUSINESS_UAT: 4,
+        STAGING: 5,
+        CONTROLLED_PILOT: 6,
+        PRODUCTION: 7,
+      };
+      const stages = items.map((i) => i.deliveryStage);
+      const activeStages = stages.filter((s) => s !== "PRODUCTION");
+      if (activeStages.length === 0 && stages.length > 0) {
+        deliveryStage = "PRODUCTION";
+      } else if (activeStages.length > 0) {
+        activeStages.sort((a, b) => (STAGE_WEIGHT[a] ?? 1) - (STAGE_WEIGHT[b] ?? 1));
+        deliveryStage = activeStages[0] as typeof deliveryStage;
+      }
+
+      const RISK_WEIGHT: Record<string, number> = {
+        LOW: 1,
+        MEDIUM: 2,
+        HIGH: 3,
+        CRITICAL: 4,
+      };
+      const risks = items.map((i) => i.riskLevel);
+      risks.sort((a, b) => (RISK_WEIGHT[b] ?? 1) - (RISK_WEIGHT[a] ?? 1));
+      if (risks[0]) {
+        riskLevel = risks[0] as typeof riskLevel;
+      }
+    }
+
     return this.database.milestone.update({
       where: { id: milestoneId },
-      data: { startDate, dueDate },
+      data: { startDate, dueDate, progress, status, deliveryStage, riskLevel },
       select: {
         id: true,
         projectId: true,
@@ -75,6 +131,10 @@ export class ExecutionRepository extends Repository {
         name: true,
         startDate: true,
         dueDate: true,
+        progress: true,
+        status: true,
+        deliveryStage: true,
+        riskLevel: true,
       },
     });
   }
